@@ -102,10 +102,28 @@ def test_listing_is_cached_and_reused(cache_dir: Path) -> None:
     assert set(packages) == {"zzz"}  # read back instead of refetched
 
 
+def test_fetch_retries_a_dropped_connection(cache_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    get = registry.requests.get
+    calls: list[None] = []
+
+    def flaky(url: str, *, timeout: float) -> requests.Response:
+        calls.append(None)
+        if len(calls) <= len(registry._RETRY_WAITS):
+            raise requests.ConnectionError
+        return get(url, timeout=timeout)
+
+    monkeypatch.setattr(registry, "_RETRY_WAITS", (0, 0))
+    monkeypatch.setattr(registry.requests, "get", flaky)
+    assert registry._fetch()
+    assert len(calls) == 3
+    assert (cache_dir / "scverse-packages.json").is_file()  # cached after the retry
+
+
 def test_stale_listing_beats_a_failed_fetch(cache_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def offline(*_: object, **__: object) -> None:
         raise requests.ConnectionError
 
+    monkeypatch.setattr(registry, "_RETRY_WAITS", (0, 0))
     monkeypatch.setattr(registry.requests, "get", offline)
     with pytest.raises(requests.ConnectionError):
         registry._fetch()

@@ -53,6 +53,10 @@ _cache_dir: Path | None = None
 #: How long a cached listing is reused before it is fetched again.
 _MAX_AGE_SECONDS = 24 * 60 * 60
 
+#: Seconds to wait before each retry of a failed fetch: connections to scverse.org occasionally drop,
+#: and a fresh build (e.g. on Read the Docs) has no cached listing to fall back on.
+_RETRY_WAITS = (1, 4)
+
 
 def _build_cache(app: Sphinx) -> Path:
     """Point `_cache_dir` at a directory inside the build and return it."""
@@ -136,13 +140,18 @@ def _fetch() -> list[_Entry]:
     cached = _cache_dir / "scverse-packages.json" if _cache_dir is not None else None
     if cached is not None and cached.is_file() and time.time() - cached.stat().st_mtime < _MAX_AGE_SECONDS:
         return json.loads(cached.read_text())
-    try:
-        response = requests.get(_SOURCE, timeout=30)
-        response.raise_for_status()
-    except OSError:  # `requests.RequestException` is an `OSError`, so this covers both it and the file system
-        if cached is not None and cached.is_file():
-            return json.loads(cached.read_text())  # a stale listing beats failing the build
-        raise
+    for wait in (*_RETRY_WAITS, None):
+        try:
+            response = requests.get(_SOURCE, timeout=30)
+            response.raise_for_status()
+            break
+        except OSError:  # `requests.RequestException` is an `OSError`, so this covers both it and the file system
+            if wait is not None:
+                time.sleep(wait)
+            elif cached is not None and cached.is_file():
+                return json.loads(cached.read_text())  # a stale listing beats failing the build
+            else:
+                raise
     if cached is not None:
         cached.parent.mkdir(parents=True, exist_ok=True)
         cached.write_bytes(response.content)
